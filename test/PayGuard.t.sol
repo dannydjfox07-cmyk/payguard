@@ -48,11 +48,7 @@ contract FeeOnTransferToken is ERC20 {
         feeEnabled = enabled;
     }
 
-    function _update(
-        address from,
-        address to,
-        uint256 value
-    ) internal override {
+    function _update(address from, address to, uint256 value) internal override {
         if (feeEnabled && from != address(0) && to != address(0)) {
             uint256 fee = (value * 200) / 10_000;
 
@@ -405,7 +401,7 @@ contract PayGuardTest is Test {
         assertEq(payGuard.reservedBalance(), 0);
         assertEq(payGuard.vaultBalance(), 5e6);
         assertTrue(payGuard.rejectedInvoices(invoiceId));
-        (, , bool exists) = payGuard.approvalRequests(invoiceId);
+        (,, bool exists) = payGuard.approvalRequests(invoiceId);
         assertFalse(exists);
         assertEq(token.balanceOf(alice), 0);
     }
@@ -545,7 +541,7 @@ contract PayGuardTest is Test {
         assertEq(feePayGuard.vaultBalance(), 5e6);
         assertEq(feePayGuard.reservedBalance(), 2e6);
         assertEq(feeToken.balanceOf(alice), 0);
-        (, , bool exists) = feePayGuard.approvalRequests(invoiceId);
+        (,, bool exists) = feePayGuard.approvalRequests(invoiceId);
         assertTrue(exists);
     }
 
@@ -639,7 +635,7 @@ contract PayGuardTest is Test {
         vm.expectRevert(PayGuard.VaultInsolvent.selector);
         payGuard.requestHumanApproval(invoiceId, alice, 2e6);
 
-        (, , bool exists) = payGuard.approvalRequests(invoiceId);
+        (,, bool exists) = payGuard.approvalRequests(invoiceId);
 
         assertFalse(exists);
         assertEq(payGuard.reservedBalance(), 0);
@@ -663,7 +659,7 @@ contract PayGuardTest is Test {
         vm.expectRevert(PayGuard.VaultInsolvent.selector);
         payGuard.approvePayment(invoiceId);
 
-        (, , bool exists) = payGuard.approvalRequests(invoiceId);
+        (,, bool exists) = payGuard.approvalRequests(invoiceId);
 
         assertTrue(exists);
         assertFalse(payGuard.paidInvoices(invoiceId));
@@ -686,7 +682,7 @@ contract PayGuardTest is Test {
         // Owner must still be able to release reserved funds.
         payGuard.rejectPayment(invoiceId);
 
-        (, , bool exists) = payGuard.approvalRequests(invoiceId);
+        (,, bool exists) = payGuard.approvalRequests(invoiceId);
 
         assertFalse(exists);
         assertTrue(payGuard.rejectedInvoices(invoiceId));

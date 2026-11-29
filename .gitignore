@@ -38,3 +38,8 @@ dist/
 payguard.db
 payguard.db-shm
 payguard.db-wal
+
+# Foundry
+out/
+cache/
+broadcast/

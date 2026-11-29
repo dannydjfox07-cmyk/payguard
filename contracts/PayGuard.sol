@@ -73,35 +73,17 @@ contract PayGuard is ReentrancyGuard {
     event Deposited(address indexed account, uint256 amount);
     event Withdrawn(address indexed account, uint256 amount);
 
-    event AutonomousPaymentExecuted(
-        bytes32 indexed invoiceId,
-        address indexed recipient,
-        uint256 amount
-    );
+    event AutonomousPaymentExecuted(bytes32 indexed invoiceId, address indexed recipient, uint256 amount);
 
-    event ExecutorUpdated(
-        address indexed oldExecutor,
-        address indexed newExecutor
-    );
+    event ExecutorUpdated(address indexed oldExecutor, address indexed newExecutor);
 
-    event HumanPaymentRequested(
-        bytes32 indexed invoiceId,
-        address indexed recipient,
-        uint256 amount
-    );
+    event HumanPaymentRequested(bytes32 indexed invoiceId, address indexed recipient, uint256 amount);
 
-    event HumanPaymentApproved(
-        bytes32 indexed invoiceId,
-        address indexed recipient,
-        uint256 amount
-    );
+    event HumanPaymentApproved(bytes32 indexed invoiceId, address indexed recipient, uint256 amount);
 
     event HumanPaymentRejected(bytes32 indexed invoiceId);
 
-    event ExpiredPaymentsCleaned(
-        address indexed caller,
-        uint256 recordsCleaned
-    );
+    event ExpiredPaymentsCleaned(address indexed caller, uint256 recordsCleaned);
 
     constructor(address tokenAddress) {
         if (tokenAddress == address(0)) revert ZeroAddress();
@@ -128,9 +110,7 @@ contract PayGuard is ReentrancyGuard {
     uint256 public constant MAX_CLEANUP_BATCH = 50;
 
     function _removeExpiredPayments() private returns (uint256 cleaned) {
-        uint256 cutoff = block.timestamp > SPENDING_PERIOD
-            ? block.timestamp - SPENDING_PERIOD
-            : 0;
+        uint256 cutoff = block.timestamp > SPENDING_PERIOD ? block.timestamp - SPENDING_PERIOD : 0;
 
         while (paymentHead < paymentTail && cleaned < MAX_CLEANUP_BATCH) {
             AutonomousPayment storage payment = autonomousPayments[paymentHead];
@@ -190,6 +170,7 @@ contract PayGuard is ReentrancyGuard {
             emit ExpiredPaymentsCleaned(msg.sender, cleaned);
         }
     }
+
     function withdraw(uint256 amount) external nonReentrant onlyOwner {
         _checkSolvency();
         if (amount == 0) revert InvalidAmount();
@@ -204,11 +185,7 @@ contract PayGuard is ReentrancyGuard {
         _transferExact(msg.sender, amount);
     }
 
-    function autoPay(
-        bytes32 invoiceId,
-        address recipient,
-        uint256 amount
-    ) external nonReentrant onlyExecutor {
+    function autoPay(bytes32 invoiceId, address recipient, uint256 amount) external nonReentrant onlyExecutor {
         _checkSolvency();
         // 1. Validate inputs
         if (invoiceId == bytes32(0)) revert InvalidInvoiceId();
@@ -253,10 +230,7 @@ contract PayGuard is ReentrancyGuard {
         // 9. Record autonomous spending
         autonomousSpentRolling += amount;
 
-        autonomousPayments[paymentTail] = AutonomousPayment({
-            timestamp: block.timestamp,
-            amount: amount
-        });
+        autonomousPayments[paymentTail] = AutonomousPayment({timestamp: block.timestamp, amount: amount});
 
         paymentTail++;
 
@@ -267,11 +241,11 @@ contract PayGuard is ReentrancyGuard {
         _transferExact(recipient, amount);
     }
 
-    function requestHumanApproval(
-        bytes32 invoiceId,
-        address recipient,
-        uint256 amount
-    ) external nonReentrant onlyExecutor {
+    function requestHumanApproval(bytes32 invoiceId, address recipient, uint256 amount)
+        external
+        nonReentrant
+        onlyExecutor
+    {
         _checkSolvency();
         if (invoiceId == bytes32(0)) revert InvalidInvoiceId();
         if (recipient == address(0) || recipient == address(this)) {
@@ -289,11 +263,7 @@ contract PayGuard is ReentrancyGuard {
             revert InsufficientBalance();
         }
 
-        approvalRequests[invoiceId] = ApprovalRequest({
-            recipient: recipient,
-            amount: amount,
-            exists: true
-        });
+        approvalRequests[invoiceId] = ApprovalRequest({recipient: recipient, amount: amount, exists: true});
 
         reservedBalance += amount;
 
@@ -364,18 +334,13 @@ contract PayGuard is ReentrancyGuard {
         uint256 recipientBalanceAfter = paymentToken.balanceOf(recipient);
 
         // Verify PayGuard lost exactly the requested amount.
-        if (
-            contractBalanceBefore < contractBalanceAfter ||
-            contractBalanceBefore - contractBalanceAfter != amount
-        ) {
+        if (contractBalanceBefore < contractBalanceAfter || contractBalanceBefore - contractBalanceAfter != amount) {
             revert TransferFailed();
         }
 
         // Verify the recipient received exactly the requested amount.
-        if (
-            recipientBalanceAfter < recipientBalanceBefore ||
-            recipientBalanceAfter - recipientBalanceBefore != amount
-        ) {
+        if (recipientBalanceAfter < recipientBalanceBefore || recipientBalanceAfter - recipientBalanceBefore != amount)
+        {
             revert TransferFailed();
         }
     }
