@@ -44,3 +44,77 @@ if (!hasTxHash) {
     ADD COLUMN tx_hash TEXT
   `);
 }
+
+// Payment transaction tracking
+db.run(`
+  CREATE TABLE IF NOT EXISTS payment_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+    invoice_id INTEGER NOT NULL UNIQUE,
+    onchain_invoice_id TEXT NOT NULL UNIQUE,
+
+    tx_hash TEXT UNIQUE,
+
+    status TEXT NOT NULL DEFAULT 'prepared'
+      CHECK (
+        status IN (
+          'prepared',
+          'submitted',
+          'confirmed',
+          'failed',
+          'unknown'
+        )
+      ),
+
+    error_message TEXT,
+
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (invoice_id)
+      REFERENCES invoices(id)
+  )
+`);
+
+db.run(`
+  CREATE INDEX IF NOT EXISTS idx_payment_attempts_status
+  ON payment_attempts(status)
+`);
+
+// Human approval request tracking
+db.run(`
+  CREATE TABLE IF NOT EXISTS approval_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+    invoice_id INTEGER NOT NULL UNIQUE,
+    onchain_invoice_id TEXT NOT NULL UNIQUE,
+
+    tx_hash TEXT UNIQUE,
+
+    status TEXT NOT NULL DEFAULT 'prepared'
+      CHECK (
+        status IN (
+          'prepared',
+          'submitted',
+          'pending',
+          'approved',
+          'rejected',
+          'failed',
+          'unknown'
+        )
+      ),
+
+    error_message TEXT,
+
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (invoice_id)
+      REFERENCES invoices(id)
+  )
+`);
+
+db.run(`
+  CREATE INDEX IF NOT EXISTS idx_approval_requests_status
+  ON approval_requests(status)
+`);

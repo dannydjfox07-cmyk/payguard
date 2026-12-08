@@ -13,10 +13,9 @@ export type PaymentDecision =
 export interface PaymentPolicyInput {
   invoice: Invoice;
   verification: VerificationResult;
-
   isDuplicate: boolean;
 
-  // Total spending already made this month
+  // Existing autonomous spending during the rolling 30-day period.
   monthlySpend: string;
 }
 
@@ -38,7 +37,6 @@ function toTokenUnits(amount: string): bigint {
 export function evaluatePaymentPolicy(
   input: PaymentPolicyInput,
 ): PaymentPolicyResult {
-
   const { invoice, verification, isDuplicate, monthlySpend } = input;
 
   const amount = toTokenUnits(invoice.amount);
@@ -46,7 +44,7 @@ export function evaluatePaymentPolicy(
 
   const reasons: string[] = [];
 
-  // 1. Check duplicate invoice
+  // 1. Check duplicate invoice.
   if (
     paymentPolicy.preventDuplicatePayments &&
     isDuplicate
@@ -54,15 +52,17 @@ export function evaluatePaymentPolicy(
     reasons.push("Duplicate invoice detected.");
   }
 
-  // 2. Check supplier registration
+  // 2. Check supplier registration.
   if (
     paymentPolicy.requireRegisteredSupplier &&
     !verification.checks.supplierMatches
   ) {
-    reasons.push("Supplier is not registered or does not match purchase order.");
+    reasons.push(
+      "Supplier is not registered or does not match purchase order.",
+    );
   }
 
-  // 3. Check purchase order
+  // 3. Check purchase order.
   if (
     !verification.checks.poExists ||
     (
@@ -73,7 +73,7 @@ export function evaluatePaymentPolicy(
     reasons.push("Purchase order is missing or not approved.");
   }
 
-  // 4. Check invoice verification
+  // 4. Check invoice verification.
   if (
     paymentPolicy.requireExactAmountMatch &&
     !verification.checks.amountMatches
@@ -89,14 +89,16 @@ export function evaluatePaymentPolicy(
     paymentPolicy.requireRecipientMatch &&
     !verification.checks.recipientMatches
   ) {
-    reasons.push("Recipient wallet does not match registered supplier.");
+    reasons.push(
+      "Recipient wallet does not match registered supplier.",
+    );
   }
 
   if (!verification.approved) {
     reasons.push(...verification.issues);
   }
 
-  // Mandatory verification failures block payment
+  // Mandatory verification failures block payment.
   if (reasons.length > 0) {
     return {
       decision: "BLOCKED",
@@ -106,22 +108,7 @@ export function evaluatePaymentPolicy(
     };
   }
 
-  // 5. Check monthly spending limit
-  if (
-    currentMonthlySpend + amount >
-    paymentPolicy.monthlySpendingLimit
-  ) {
-    return {
-      decision: "BLOCKED",
-      reasons: [
-        "Monthly spending limit would be exceeded.",
-      ],
-      amount: invoice.amount,
-      monthlySpend,
-    };
-  }
-
-  // 6. Check autonomous payment limit
+  // 5. Larger payments require human approval.
   if (amount > paymentPolicy.maxAutonomousPayment) {
     return {
       decision: "HUMAN_REVIEW",
@@ -134,7 +121,22 @@ export function evaluatePaymentPolicy(
     };
   }
 
-  // 7. All checks passed
+  // 6. Check rolling autonomous spending limit.
+  if (
+    currentMonthlySpend + amount >
+    paymentPolicy.monthlySpendingLimit
+  ) {
+    return {
+      decision: "BLOCKED",
+      reasons: [
+        "Rolling autonomous spending limit would be exceeded.",
+      ],
+      amount: invoice.amount,
+      monthlySpend,
+    };
+  }
+
+  // 7. All checks passed.
   return {
     decision: "AUTO_APPROVED",
     reasons: [
