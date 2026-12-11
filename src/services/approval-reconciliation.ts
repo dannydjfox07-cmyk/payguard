@@ -82,12 +82,16 @@ type ReconciliationResult = {
     | "unknown"
     | "conflict";
     details: string;
+    decisionTransactionHash: string | null;
+    decisionTimestamp: string | null;
 };
 
-export async function inspectApprovalRequests(): Promise<
+export async function inspectApprovalRequests(invoiceId?: number): Promise<
     ReconciliationResult[]
 > {
-    const requests = getApprovalRequestsForReconciliation();
+    const requests = getApprovalRequestsForReconciliation().filter(
+        (request) => invoiceId === undefined || request.invoice_id === invoiceId,
+    );
 
     const results: ReconciliationResult[] = [];
 
@@ -258,11 +262,31 @@ export async function inspectApprovalRequests(): Promise<
                 details = "No conclusive approval state or historical event evidence found.";
             }
 
+            const decisionEvent = blockchainStatus === "approved"
+                ? matchingApprovedEvents[0]
+                : blockchainStatus === "rejected"
+                    ? rejectedEvents[0]
+                    : undefined;
+            let decisionTimestamp: string | null = null;
+            if (decisionEvent?.blockNumber !== undefined) {
+                try {
+                    const block = await publicClient.getBlock({
+                        blockNumber: decisionEvent.blockNumber,
+                    });
+                    decisionTimestamp = new Date(Number(block.timestamp) * 1000).toISOString();
+                } catch {
+                    // Keep the verified state while allowing the UI to show its stored timestamp.
+                }
+            }
+
             results.push({
                 invoiceId,
                 onchainInvoiceId,
                 localStatus: request.status,
                 transactionHash,
+                decisionTransactionHash:
+                    decisionEvent?.transactionHash ?? null,
+                decisionTimestamp,
                 blockchainStatus,
                 details,
             });
@@ -272,6 +296,8 @@ export async function inspectApprovalRequests(): Promise<
                 onchainInvoiceId,
                 localStatus: request.status,
                 transactionHash,
+                decisionTransactionHash: null,
+                decisionTimestamp: null,
                 blockchainStatus: "unknown",
                 details:
                     error instanceof Error

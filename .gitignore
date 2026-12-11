@@ -21,8 +21,12 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .env.production.local
 .env.local
 .env
+.env.*
+!.env.example
 node_modules/
 dist/
+.venv/
+.venv-*/
 
 # caches
 .eslintcache
@@ -38,6 +42,23 @@ dist/
 payguard.db
 payguard.db-shm
 payguard.db-wal
+payguard.db.backup*
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db-shm
+*.db-wal
+*.db-journal
+*.log
+
+# Local wallet material
+*.pem
+*.p12
+*.pfx
+*.keystore
+*.seed
+*.mnemonic
 
 # Foundry
 out/

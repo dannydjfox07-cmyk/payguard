@@ -13,7 +13,9 @@ import {
   executorWalletClient,
   EXECUTOR_ADDRESS,
   PAYGUARD_ADDRESS,
+  qdayChain,
 } from "../blockchain/client";
+import { assertExecutorConfiguration, requireLocalExecutorAccount } from "../blockchain/executor-configuration";
 
 import payguardAbi from "../blockchain/payguard-abi.json" with {
   type: "json",
@@ -22,11 +24,13 @@ import payguardAbi from "../blockchain/payguard-abi.json" with {
 import {
   createPaymentAttempt,
   getPaymentAttemptByInvoiceId,
+  isRecoveredAttemptClaimed,
   recordTransactionHash,
   updatePaymentAttemptStatus,
 } from "./payment-attempts";
 
-import { markInvoicePaid } from "../invoice/invoice-records";
+import { markInvoicePaid, updateInvoiceExecution } from "../invoice/invoice-records";
+import { preparePaymentIfAvailable } from "./execution-state";
 
 const abi = payguardAbi as Abi;
 
@@ -66,11 +70,26 @@ export async function executeAutonomousPayment(invoice: {
   console.log("Recipient:", recipient);
   console.log("Amount:", invoice.amount, "tUSD8");
 
+  // Reject stale or misconfigured signers before creating an attempt or simulating.
+  const executorAccount = requireLocalExecutorAccount(executorWalletClient.account);
+  const [actualChainId, contractExecutor] = await Promise.all([
+    publicClient.getChainId(),
+    publicClient.readContract({ address: PAYGUARD_ADDRESS, abi, functionName: "executor" }) as Promise<Address>,
+  ]);
+  assertExecutorConfiguration({
+    chainId: actualChainId,
+    expectedChainId: qdayChain.id,
+    accountType: executorAccount.type,
+    accountAddress: executorAccount.address,
+    configuredAddress: EXECUTOR_ADDRESS,
+    contractExecutor,
+  });
+
   // 3. Prevent duplicate payment attempts.
 
   const existingAttempt = getPaymentAttemptByInvoiceId(invoice.id);
 
-  if (existingAttempt) {
+  if (existingAttempt && !isRecoveredAttemptClaimed(invoice.id)) {
     throw new Error(
       `Payment attempt already exists with status: ${existingAttempt.status}. ` +
       "Reconciliation is required before attempting another payment.",
@@ -145,29 +164,24 @@ export async function executeAutonomousPayment(invoice: {
     throw new Error("Payment exceeds rolling spending limit.");
   }
 
-  if (amount > vaultBalance - reservedBalance) {
-    throw new Error("Insufficient available vault balance.");
-  }
-
-  // 6. Simulate payment before creating the attempt.
-
-  console.log("\nSimulating autonomous payment...");
-
-  const { request } = await publicClient.simulateContract({
-    account: EXECUTOR_ADDRESS,
-    address: PAYGUARD_ADDRESS,
-    abi,
-    functionName: "autoPay",
-    args: [invoiceId, recipient, amount],
+  // 6. Only prepare a transaction after on-chain funds checks pass.
+  const request = await preparePaymentIfAvailable(amount, vaultBalance, reservedBalance, async () => {
+    console.log("\nSimulating autonomous payment...");
+    const { request: preparedRequest } = await publicClient.simulateContract({
+      // Passing the LocalAccount preserves Viem's local signing path. Passing
+      // EXECUTOR_ADDRESS here would override the WalletClient account with a
+      // JSON-RPC account and make the RPC handle eth_sendTransaction.
+      account: executorAccount,
+      address: PAYGUARD_ADDRESS,
+      abi,
+      functionName: "autoPay",
+      args: [invoiceId, recipient, amount],
+    });
+    console.log("Simulation successful.");
+    createPaymentAttempt(invoice.id, invoiceId);
+    console.log("Payment attempt created.");
+    return preparedRequest;
   });
-
-  console.log("Simulation successful.");
-
-  // 7. Create a persistent payment attempt before broadcasting.
-
-  createPaymentAttempt(invoice.id, invoiceId);
-
-  console.log("Payment attempt created.");
 
   // 8. Submit transaction and persist its hash.
 
@@ -181,6 +195,7 @@ export async function executeAutonomousPayment(invoice: {
     console.log("Transaction submitted:", transactionHash);
 
     recordTransactionHash(invoice.id, transactionHash);
+    updateInvoiceExecution(invoice.id, "submitted");
   } catch (error) {
     const message =
       error instanceof Error ? error.message : String(error);

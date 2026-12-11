@@ -4,7 +4,11 @@ import {
   registerInvoice,
   updateInvoiceStatus,
   getInvoiceById,
+  updateInvoicePolicyDecision,
+  updateInvoiceExecution,
 } from "../invoice/invoice-records";
+import { getPaymentAttemptByInvoiceId } from "./payment-attempts";
+import { classifyExecutionFailure } from "./execution-state";
 
 import { verifyInvoice } from "./verification";
 import { evaluatePaymentPolicy } from "./payment-policy";
@@ -12,7 +16,10 @@ import { executeAutonomousPayment } from "./payment-executor";
 import { getAutonomousSpending } from "../blockchain/payguard-reads";
 import { requestHumanApproval } from "./human-approval";
 
-export async function processInvoice(invoiceText: string) {
+export async function processInvoice(
+  invoiceText: string,
+  onInvoiceRegistered?: (invoiceId: number) => Promise<void> | void,
+) {
   console.log("\n========== PAYGUARD PROCESSING ==========\n");
 
   // STEP 1: Extract invoice information.
@@ -38,6 +45,7 @@ export async function processInvoice(invoiceText: string) {
   }
 
   const invoiceId = registration.invoiceId!;
+  await onInvoiceRegistered?.(invoiceId);
 
   // STEP 3: Verify purchase order.
   console.log("\nStep 3: Verifying purchase order...");
@@ -63,6 +71,7 @@ export async function processInvoice(invoiceText: string) {
     isDuplicate: false,
     monthlySpend: spending.formatted,
   });
+  updateInvoicePolicyDecision(invoiceId, policy.decision);
   console.log("Payment decision:", policy.decision);
 
   // STEP 5: Handle the policy decision.
@@ -70,6 +79,7 @@ export async function processInvoice(invoiceText: string) {
 
   if (policy.decision === "BLOCKED") {
     updateInvoiceStatus(invoiceId, "rejected");
+    updateInvoiceExecution(invoiceId, "not_started", "Payment was blocked by PayGuard policy.");
 
     return {
       success: true,
@@ -87,6 +97,7 @@ export async function processInvoice(invoiceText: string) {
 
   // HUMAN REVIEW: Request on-chain approval from the buyer.
   if (policy.decision === "HUMAN_REVIEW") {
+    updateInvoiceExecution(invoiceId, "awaiting_buyer_approval");
     console.log("\nStep 6: Requesting human approval...");
 
     try {
@@ -112,8 +123,8 @@ export async function processInvoice(invoiceText: string) {
         message: "Invoice is awaiting buyer approval.",
       };
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
+      const errorMessage = "Buyer approval could not be requested. Reconciliation is required.";
+      updateInvoiceExecution(invoiceId, "unknown", errorMessage);
 
       console.error("\nHuman approval request failed:", errorMessage);
 
@@ -133,6 +144,7 @@ export async function processInvoice(invoiceText: string) {
   }
   // AUTO APPROVED: Prepare for autonomous execution.
   updateInvoiceStatus(invoiceId, "approved");
+  updateInvoiceExecution(invoiceId, "processing");
 
   console.log("\nStep 6: Executing autonomous payment...");
 
@@ -158,22 +170,24 @@ export async function processInvoice(invoiceText: string) {
       message: "Invoice successfully paid on-chain.",
     };
   } catch (error) {
-    const errorMessage =
-      error instanceof Error ? error.message : String(error);
+    const attempt = getPaymentAttemptByInvoiceId(invoiceId);
+    const outcome = classifyExecutionFailure(error instanceof Error ? error.message : "", attempt?.status ?? null);
+    updateInvoiceExecution(invoiceId, outcome.status, outcome.reason);
 
-    console.error("\nAutonomous payment failed:", errorMessage);
+    console.error("\nAutonomous payment failed:", outcome.status);
 
     // Keep the invoice approved.
     // A failed or uncertain transaction must not be treated as a rejection.
     return {
       success: false,
       status: "approved",
+      executionStatus: outcome.status,
       invoice: getInvoiceById(invoiceId),
       paymentDecision: "AUTO_APPROVED",
       verification,
       policy,
       payment: null,
-      error: errorMessage,
+      error: outcome.reason,
       message:
         "Invoice passed policy checks, but payment execution requires investigation.",
     };

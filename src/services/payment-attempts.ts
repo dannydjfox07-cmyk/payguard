@@ -1,4 +1,5 @@
 import { db } from "../database/db";
+import type { Database } from "bun:sqlite";
 import type { Hex } from "viem";
 
 export type PaymentAttemptStatus =
@@ -23,17 +24,31 @@ export interface PaymentAttempt {
 export function createPaymentAttempt(
   invoiceId: number,
   onchainInvoiceId: Hex,
+  database: Database = db,
 ) {
-  db.query(`
-    INSERT INTO payment_attempts (
-      invoice_id,
-      onchain_invoice_id,
-      status
-    )
-    VALUES (?, ?, 'prepared')
-  `).run(invoiceId, onchainInvoiceId);
-
-  return getPaymentAttemptByInvoiceId(invoiceId);
+  return database.transaction(() => {
+    const existing = getPaymentAttemptByInvoiceId(invoiceId, database);
+    if (existing) {
+      const rearmed = database.query(`UPDATE payment_attempts
+        SET status = 'prepared', error_message = NULL, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'unknown' AND tx_hash IS NULL
+          AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = payment_attempts.invoice_id AND i.execution_status = 'processing')
+          AND EXISTS (SELECT 1 FROM payment_attempt_recovery_audit r WHERE r.invoice_id = payment_attempts.invoice_id AND r.payment_attempt_id = payment_attempts.id AND r.recovery_status = 'authorized')`)
+        .run(existing.id);
+      if (rearmed.changes !== 1) throw new Error("Existing payment attempt is not eligible for audited recovery.");
+      const consumed = database.query(`UPDATE payment_attempt_recovery_audit
+        SET recovery_status = 'consumed', consumed_at = CURRENT_TIMESTAMP
+        WHERE id = (SELECT id FROM payment_attempt_recovery_audit WHERE invoice_id = ? AND recovery_status = 'authorized' ORDER BY id DESC LIMIT 1)`)
+        .run(invoiceId);
+      if (consumed.changes !== 1) throw new Error("Could not consume the audited recovery decision.");
+    } else {
+      database.query(`
+        INSERT INTO payment_attempts (invoice_id, onchain_invoice_id, status)
+        VALUES (?, ?, 'prepared')
+      `).run(invoiceId, onchainInvoiceId);
+    }
+    return getPaymentAttemptByInvoiceId(invoiceId, database);
+  })();
 }
 
 // Record the transaction hash immediately after submission.
@@ -72,7 +87,7 @@ export function updatePaymentAttemptStatus(
     PaymentAttemptStatus,
     PaymentAttemptStatus[]
   > = {
-    prepared: ["submitted", "failed", "unknown"],
+    prepared: ["submitted", "confirmed", "failed", "unknown"],
     submitted: ["confirmed", "failed", "unknown"],
     confirmed: [],
     failed: [],
@@ -116,12 +131,24 @@ export function updatePaymentAttemptStatus(
 // Retrieve an attempt by its invoice database ID.
 export function getPaymentAttemptByInvoiceId(
   invoiceId: number,
+  database: Database = db,
 ) {
-  return db.query(`
+  return database.query(`
     SELECT *
     FROM payment_attempts
     WHERE invoice_id = ?
   `).get(invoiceId) as PaymentAttempt | null;
+}
+
+// Only an owner-authorized recovery that is actively claimed for a fresh retry
+// may pass the existing-attempt guard. It does not submit or rearm anything.
+export function isRecoveredAttemptClaimed(invoiceId: number, database: Database = db): boolean {
+  return database.query(`SELECT 1 FROM invoices i
+    JOIN payment_attempts p ON p.invoice_id = i.id
+    JOIN payment_attempt_recovery_audit r ON r.invoice_id = i.id AND r.payment_attempt_id = p.id
+    WHERE i.id = ? AND i.execution_status = 'processing'
+      AND p.status = 'unknown' AND p.tx_hash IS NULL AND r.recovery_status = 'authorized'
+    LIMIT 1`).get(invoiceId) !== null;
 }
 
 // Retrieve attempts that may need recovery.
@@ -132,4 +159,19 @@ export function getUnfinishedPaymentAttempts() {
     WHERE status IN ('prepared', 'submitted', 'unknown')
     ORDER BY created_at ASC
   `).all() as PaymentAttempt[];
+}
+
+export async function retryAuthorizationDigest(signature: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signature));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function consumeRetryAuthorization(signature: string, nonce: string, database: Database = db): Promise<boolean> {
+  const hash = await retryAuthorizationDigest(signature);
+  try {
+    database.query("INSERT INTO used_retry_authorizations (signature_hash, nonce) VALUES (?, ?)").run(hash, nonce.toLowerCase());
+    return true;
+  } catch {
+    return false;
+  }
 }

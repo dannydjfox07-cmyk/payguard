@@ -1,4 +1,5 @@
 import { db } from "../database/db";
+import type { Database } from "bun:sqlite";
 import type { Invoice } from "./invoice-types";
 
 export function registerInvoice(invoice: Invoice) {
@@ -50,6 +51,17 @@ export type InvoiceStatus =
   | "paid"
   | "rejected";
 
+export type PolicyDecision = "AUTO_APPROVED" | "HUMAN_REVIEW" | "BLOCKED";
+export type InvoiceExecutionStatus =
+  | "not_started"
+  | "awaiting_funds"
+  | "awaiting_buyer_approval"
+  | "processing"
+  | "submitted"
+  | "unknown"
+  | "failed"
+  | "confirmed";
+
 export interface InvoiceRecord {
   id: number;
   supplier: string;
@@ -61,9 +73,44 @@ export interface InvoiceRecord {
   description: string | null;
   due_date: string | null;
   status: InvoiceStatus;
+  policy_decision: PolicyDecision | null;
+  execution_status: InvoiceExecutionStatus;
+  execution_reason: string | null;
   tx_hash: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export function updateInvoicePolicyDecision(id: number, decision: PolicyDecision) {
+  db.query(`UPDATE invoices SET policy_decision = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+    .run(decision, id);
+}
+
+export function updateInvoiceExecution(
+  id: number,
+  status: InvoiceExecutionStatus,
+  reason: string | null = null,
+  database: Database = db,
+) {
+  database.query(`UPDATE invoices SET execution_status = ?, execution_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+    .run(status, reason, id);
+  return database.query("SELECT * FROM invoices WHERE id = ?").get(id) as InvoiceRecord | null;
+}
+
+// Atomic claim prevents simultaneous retry requests from submitting duplicates.
+export function claimInvoicePaymentRetry(id: number, database: Database = db) {
+  return database.transaction(() => {
+    const result = database.query(`UPDATE invoices
+      SET execution_status = 'processing', execution_reason = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND status = 'approved' AND policy_decision = 'AUTO_APPROVED'
+        AND execution_status = 'awaiting_funds'
+        AND (NOT EXISTS (SELECT 1 FROM payment_attempts p WHERE p.invoice_id = invoices.id)
+          OR EXISTS (SELECT 1 FROM payment_attempts p
+            JOIN payment_attempt_recovery_audit r ON r.payment_attempt_id = p.id AND r.invoice_id = p.invoice_id
+            WHERE p.invoice_id = invoices.id AND p.status = 'unknown' AND p.tx_hash IS NULL AND r.recovery_status = 'authorized'))`)
+      .run(id);
+    return result.changes === 1;
+  })();
 }
 
 // Retrieve invoice by database ID
@@ -157,6 +204,8 @@ export function markInvoicePaid(
   const update = db.query(`
     UPDATE invoices
     SET status = 'paid',
+        execution_status = 'confirmed',
+        execution_reason = NULL,
         tx_hash = ?,
         updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
